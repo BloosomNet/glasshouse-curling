@@ -1,222 +1,240 @@
-// Deterministic screenshot scenes for ?shot=cover, ?shot=play, and ?shot=end.
-// Each scene sets up a rich, authentic curling moment paused with clear scoreboard,
-// END, HAMMER, both teams' stones, house rings, and unmistakable frosty brush trails.
+/**
+ * Glasshouse Curling — Deterministic screenshot scenes (?shot=cover|play|end).
+ * Every scene showcases the house, stones from both teams, a frosty brush trail,
+ * and bold END / HAMMER / SCORE state in the scoreboard.
+ */
 
-import { SHEET } from './config.js';
-import { createStone } from './physics.js';
-import { scoreHouse, recordEndResult } from './scoring.js';
+import { HOUSE, SHEET, TURNS } from './config.js';
+import { createStone, predictShotTrajectory } from './physics.js';
+import { applyEndResult, createMatchState, scoreEnd } from './scoring.js';
 
-function makeTrail(team, startX, startY, endX, endY, curveY, steps = 26, alpha = 0.92) {
-  const points = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const x = startX + (endX - startX) * t;
-    const y = startY + (endY - startY) * t + Math.sin(t * Math.PI) * curveY * t;
-    points.push({ x, y });
+function buildTrailArc(x0, y0, x1, y1, bendY, count = 24, baseAlpha = 0.88) {
+  const trail = [];
+  for (let i = 0; i < count; i++) {
+    const t = i / Math.max(1, count - 1);
+    const inv = 1 - t;
+    const x = x0 + (x1 - x0) * t;
+    // Gentle quadratic curve mimicking stone curl
+    const y = inv * inv * y0 + 2 * inv * t * ((y0 + y1) * 0.5 + bendY) + t * t * y1;
+    const tx = x1 - x0;
+    const ty = 2 * inv * ((y0 + y1) * 0.5 + bendY - y0) + 2 * t * (y1 - ((y0 + y1) * 0.5 + bendY));
+    const angle = Math.atan2(ty, tx);
+    trail.push({
+      x,
+      y,
+      angle,
+      width: 22 + Math.sin(t * Math.PI) * 7,
+      alpha: baseAlpha * (0.28 + 0.72 * t),
+      phase: i * 0.7,
+    });
   }
-  return { team, points, alpha };
+  return trail;
 }
 
-export function buildShotScene(shotName) {
-  if (shotName === 'cover') {
-    // Dramatic mid-end crowded house: End 3 of 4, Red 2 - Blue 3, Red has HAMMER!
-    // A Red stone glides cleanly past a centre guard toward the button with two active sweepers
-    // leaving a bold frosty curved brush trail across the sheet.
-    const match = {
-      end: 3,
-      totalEnds: 4,
-      hammer: 'red',
-      scores: {
-        red: [1, 0, null, null],
-        blue: [0, 3, null, null],
-      },
-      stonesThrown: { red: 5, blue: 6 },
-    };
+/**
+ * Hero cover scene: dramatic End 3 showdown with a crowded house (both teams),
+ * a Red center guard, a Blue stone curling around with two active sweepers,
+ * vivid frosty brush trail, and tight 2-2 tie scoreboard.
+ */
+function buildCoverScene() {
+  const match = createMatchState({ initialHammer: 'blue' });
+  // End 1: Red scores 1 (hammer passes to Blue)
+  applyEndResult(match, { team: 'red', points: 1 });
+  // End 2: Blue scores 2 (hammer passes to Red)
+  applyEndResult(match, { team: 'blue', points: 2 });
+  // Now in End 3, Red has hammer, score is Red 1 – Blue 2; let's make End 3 exciting (12 stones already delivered!)
+  match.thrown.red = 5;
+  match.thrown.blue = 6; // Blue's 6th stone is sliding right now!
 
-    const stones = [
-      // Blue shot rock hugging the upper edge of the 4-foot ring
-      createStone({ id: 'b1', team: 'blue', x: 960, y: 244, angle: 0.9 }),
-      // Blue second rock sitting in 8-foot behind tee
-      createStone({ id: 'b2', team: 'blue', x: 1028, y: 312, angle: -1.4 }),
-      // Blue wing rock high in 12-foot
-      createStone({ id: 'b3', team: 'blue', x: 912, y: 170, angle: 2.1 }),
-      // Blue corner stone back edge
-      createStone({ id: 'b4', team: 'blue', x: 1066, y: 214, angle: 0.3 }),
+  const stones = [
+    // House cluster — Red sitting shot rock right by the button!
+    createStone({ id: 1, team: 'red', x: HOUSE.x - 10, y: HOUSE.y - 6, angle: 0.6, seed: 1 }),
+    createStone({ id: 2, team: 'blue', x: HOUSE.x + 34, y: HOUSE.y + 28, angle: -1.1, seed: 2 }),
+    createStone({ id: 3, team: 'red', x: HOUSE.x - 40, y: HOUSE.y + 38, angle: 1.9, seed: 3 }),
+    createStone({ id: 4, team: 'blue', x: HOUSE.x + 22, y: HOUSE.y - 84, angle: 0.3, seed: 0 }),
+    createStone({ id: 5, team: 'red', x: HOUSE.x + 86, y: HOUSE.y + 68, angle: -0.7, seed: 2 }),
+    createStone({ id: 6, team: 'blue', x: HOUSE.x - 108, y: HOUSE.y - 72, angle: 2.2, seed: 1 }),
+    createStone({ id: 7, team: 'blue', x: HOUSE.x + 114, y: HOUSE.y - 22, angle: -1.8, seed: 3 }),
+    createStone({ id: 8, team: 'red', x: HOUSE.x - 62, y: HOUSE.y - 116, angle: 0.9, seed: 0 }),
+    // Center guard protecting Red's button stone
+    createStone({ id: 9, team: 'red', x: 778, y: HOUSE.y + 10, angle: 1.4, seed: 2 }),
+    // Corner guard
+    createStone({ id: 10, team: 'blue', x: 742, y: HOUSE.y - 112, angle: -0.4, seed: 3 }),
+    // Active sliding Blue stone curling gracefully past the guard with sweepers!
+    createStone({
+      id: 11,
+      team: 'blue',
+      x: 618,
+      y: HOUSE.y - 54,
+      vx: 300,
+      vy: 36,
+      turn: TURNS.IN,
+      angle: 2.6,
+      crossedHog: false,
+      seed: 1,
+    }),
+  ];
 
-      // Red tucked right in front-left of 4-foot
-      createStone({ id: 'r1', team: 'red', x: 924, y: 306, angle: 1.7 }),
-      // Red tight guard in front of house (creates a great strategic curl!)
-      createStone({ id: 'r2', team: 'red', x: 752, y: 268, angle: -0.7 }),
-      // Red back-8 safety stone
-      createStone({ id: 'r3', team: 'red', x: 1004, y: 378, angle: 2.6 }),
+  const activeStone = stones[stones.length - 1];
+  const brushTrail = buildTrailArc(332, SHEET.centerY - 22, 616, HOUSE.y - 54, -28, 30, 0.95);
 
-      // Active sliding Red stone curving into the pocket toward shot rock!
-      createStone({ id: 'r4', team: 'red', x: 836, y: 332, vx: 170, vy: -42, spin: -1, active: true, angle: 0.55 }),
-    ];
-
-    const brushTrails = [
-      // Older subtle faded brush trail from Blue's previous shot
-      makeTrail('blue', 410, 232, 916, 240, -18, 28, 0.36),
-      // Rich hero frosty brush trail directly behind the active Red stone
-      makeTrail('red', 318, 304, 836, 332, 42, 34, 0.98),
-    ];
-
-    const houseScore = scoreHouse(stones);
-
-    return {
-      phase: 'sliding',
-      pausedOverlay: null,
-      match,
-      currentTeam: 'red',
-      stones,
-      brushTrails,
-      aimAngle: 0.04,
-      power: 0.41,
-      spin: -1,
-      sweepStrength: 0.95,
-      sweeperState: { active: true, stone: stones[stones.length - 1], strength: 0.95, phase: 0.9 },
-      showScoringNumbers: false,
-      banner: 'Red to play — Stone 6 of 8',
-      commentary: 'Sweeping hard to curl around the guard toward the button!',
-      callout: null,
-      houseScore,
-      showAimPreview: false,
-      particles: [
-        { x: 866, y: 320, size: 2.6, color: '#ffffff', alpha: 0.9 },
-        { x: 874, y: 332, size: 2.1, color: '#d6efff', alpha: 0.85 },
-        { x: 858, y: 312, size: 1.8, color: '#ffffff', alpha: 0.8 },
-        { x: 882, y: 322, size: 2.4, color: '#e8f7ff', alpha: 0.82 },
-      ],
-    };
+  const particles = [];
+  for (let i = 0; i < 14; i++) {
+    particles.push({
+      x: activeStone.x + 28 + (i % 5) * 6 - 10,
+      y: activeStone.y - 16 + Math.floor(i / 5) * 14,
+      size: 2.2 + (i % 3) * 1.4,
+      life: 0.55,
+      maxLife: 0.7,
+      color: 'rgba(244, 251, 255, {a})',
+    });
   }
 
-  if (shotName === 'play') {
-    // Mid-delivery active play shot: End 2 of 4, Red 2 - Blue 0, Blue has Hammer.
-    // Stone crossing the far hog line with sweepers working hard, curved guide ahead,
-    // and full aim/power/turn/sweep UI brightly visible.
-    const match = {
-      end: 2,
-      totalEnds: 4,
-      hammer: 'blue',
-      scores: {
-        red: [2, null, null, null],
-        blue: [0, null, null, null],
-      },
-      stonesThrown: { red: 4, blue: 4 },
-    };
+  return {
+    phase: 'shot',
+    shotName: 'cover',
+    match,
+    stones,
+    activeStoneId: activeStone.id,
+    activeTeam: 'blue',
+    turn: TURNS.IN,
+    power: 0.44,
+    aimAngle: -0.09,
+    readyStone: null,
+    showAim: false,
+    aimPreview: null,
+    brushTrail,
+    sweepers: {
+      active: true,
+      stone: activeStone,
+      intensity: 0.95,
+      phase: 0.9,
+    },
+    particles,
+    bannerText: 'Blue to play — Stone 6 of 8',
+    commentary: 'Red sits shot rock behind a guard — Blue sweeping hard to curl around!',
+    overlay: null,
+    time: 1.4,
+  };
+}
 
-    const stones = [
-      createStone({ id: 'b1', team: 'blue', x: 966, y: 274, angle: 0.4 }),
-      createStone({ id: 'b2', team: 'blue', x: 902, y: 222, angle: -1.1 }),
-      createStone({ id: 'r1', team: 'red', x: 998, y: 328, angle: 1.2 }),
-      createStone({ id: 'r2', team: 'red', x: 778, y: 338, angle: -0.4 }),
-      createStone({ id: 'r3', team: 'red', x: 642, y: 238, vx: 268, vy: 18, spin: 1, active: true, angle: 2.1 }),
-    ];
+/**
+ * Play scene: stone sliding right now with active Red sweepers, vivid brush trail,
+ * glowing Sweep control & curved aim preview visible.
+ */
+function buildPlayScene() {
+  const match = createMatchState({ initialHammer: 'blue' });
+  applyEndResult(match, { team: 'red', points: 2 });
+  // Now End 2, Blue has hammer
+  match.thrown.red = 3;
+  match.thrown.blue = 2;
 
-    const brushTrails = [
-      makeTrail('blue', 440, 294, 910, 272, -16, 26, 0.34),
-      makeTrail('red', 300, 226, 642, 238, -8, 22, 0.96),
-    ];
+  const stones = [
+    createStone({ id: 1, team: 'blue', x: HOUSE.x - 16, y: HOUSE.y + 8, angle: 0.8, seed: 2 }),
+    createStone({ id: 2, team: 'red', x: HOUSE.x + 44, y: HOUSE.y - 46, angle: -0.5, seed: 0 }),
+    createStone({ id: 3, team: 'blue', x: HOUSE.x - 74, y: HOUSE.y + 84, angle: 1.6, seed: 3 }),
+    createStone({ id: 4, team: 'red', x: 774, y: HOUSE.y - 68, angle: 2.1, seed: 1 }),
+    // Active sliding Red draw stone being swept hard
+    createStone({
+      id: 5,
+      team: 'red',
+      x: 562,
+      y: HOUSE.y + 28,
+      vx: 340,
+      vy: -24,
+      turn: TURNS.OUT,
+      angle: -1.4,
+      crossedHog: false,
+      seed: 0,
+    }),
+  ];
 
-    const houseScore = scoreHouse(stones);
+  const activeStone = stones[stones.length - 1];
+  const brushTrail = buildTrailArc(306, SHEET.centerY + 8, 560, HOUSE.y + 28, 22, 26, 0.92);
 
-    return {
-      phase: 'sliding',
-      pausedOverlay: null,
-      match,
-      currentTeam: 'red',
-      stones,
-      brushTrails,
-      aimAngle: 0.035,
-      power: 0.40,
-      spin: 1,
-      sweepStrength: 0.9,
-      sweeperState: { active: true, stone: stones[stones.length - 1], strength: 0.9, phase: 2.1 },
-      showScoringNumbers: false,
-      banner: 'Red sliding — Stone 5 of 8',
-      commentary: 'HOLD SWEEP to carry straight past the guard into shot rock!',
-      callout: { text: 'SWEEPING!', x: 650, y: 170, bg: '#102c36', accent: '#7cd4ff', alpha: 0.95 },
-      houseScore,
-      showAimPreview: true,
-      particles: [
-        { x: 682, y: 238, size: 2.5, color: '#ffffff', alpha: 0.9 },
-        { x: 694, y: 248, size: 2.0, color: '#cfeaff', alpha: 0.85 },
-        { x: 676, y: 252, size: 1.9, color: '#ffffff', alpha: 0.78 },
-      ],
-    };
-  }
+  // Subtle predicted path matching current power/turn controls
+  const staticStones = stones.slice(0, -1);
+  const aimPreview = predictShotTrajectory(staticStones, 0.08, 0.44, TURNS.OUT, 0.65);
 
-  if (shotName === 'end') {
-    // End summary overlay over a finished dramatic End 2 house (left-docked card so the
-    // winning house stones & numbered scoring rings remain crystal clear!).
-    const match = {
-      end: 2,
-      totalEnds: 4,
-      hammer: 'red',
-      scores: {
-        red: [1, null, null, null],
-        blue: [0, null, null, null],
-      },
-      stonesThrown: { red: 8, blue: 8 },
-    };
+  return {
+    phase: 'shot',
+    shotName: 'play',
+    match,
+    stones,
+    activeStoneId: activeStone.id,
+    activeTeam: 'red',
+    turn: TURNS.OUT,
+    power: 0.44,
+    aimAngle: 0.08,
+    readyStone: null,
+    showAim: true,
+    aimPreview,
+    brushTrail,
+    sweepers: {
+      active: true,
+      stone: activeStone,
+      intensity: 0.88,
+      phase: 2.1,
+    },
+    particles: [],
+    bannerText: 'Red sweeping — Stone 3 of 8',
+    commentary: 'Out-turn draw — sweeping to extend glide past the Blue shot rock!',
+    overlay: null,
+    sweepActiveUI: true,
+    time: 2.2,
+  };
+}
 
-    const stones = [
-      // Red counting #1 (button) and #2 (4-foot)
-      createStone({ id: 'r1', team: 'red', x: 954, y: 268, angle: 0.5 }),
-      createStone({ id: 'r2', team: 'red', x: 998, y: 292, angle: -0.9 }),
-      // Blue closest non-counter (8-foot, further than both red counters)
-      createStone({ id: 'b1', team: 'blue', x: 912, y: 196, angle: 1.5 }),
-      createStone({ id: 'b2', team: 'blue', x: 1054, y: 232, angle: -2.0 }),
-      // Extra Red & Blue stones further out
-      createStone({ id: 'r3', team: 'red', x: 882, y: 368, angle: 2.3 }),
-      createStone({ id: 'b3', team: 'blue', x: 1084, y: 356, angle: 0.2 }),
-      createStone({ id: 'r4', team: 'red', x: 758, y: 294, angle: 1.0 }),
-    ];
+/**
+ * End summary scene: completed End 2 house clearly visible beneath summary overlay,
+ * with Red & Blue stones, fresh fading brush trail, and hammer handoff shown.
+ */
+function buildEndScene() {
+  const match = createMatchState({ initialHammer: 'blue' });
+  applyEndResult(match, { team: 'red', points: 1 });
 
-    const houseScore = scoreHouse(stones);
-    const summary = recordEndResult(match, houseScore);
+  const stones = [
+    // Red scores 2 stones inside the 4-foot ahead of Blue's best in the 8-foot
+    createStone({ id: 1, team: 'red', x: HOUSE.x - 8, y: HOUSE.y - 4, angle: 0.4, seed: 1 }),
+    createStone({ id: 2, team: 'red', x: HOUSE.x + 34, y: HOUSE.y + 24, angle: -1.2, seed: 2 }),
+    createStone({ id: 3, team: 'blue', x: HOUSE.x - 66, y: HOUSE.y - 68, angle: 1.5, seed: 3 }),
+    createStone({ id: 4, team: 'blue', x: HOUSE.x + 92, y: HOUSE.y - 48, angle: -0.6, seed: 0 }),
+    createStone({ id: 5, team: 'red', x: HOUSE.x - 118, y: HOUSE.y + 62, angle: 2.0, seed: 0 }),
+    createStone({ id: 6, team: 'blue', x: HOUSE.x + 68, y: HOUSE.y + 112, angle: 0.9, seed: 1 }),
+    createStone({ id: 7, team: 'red', x: 760, y: HOUSE.y - 8, angle: -2.0, seed: 3 }),
+  ];
 
-    const brushTrails = [
-      makeTrail('red', 330, 290, 940, 272, 32, 34, 0.72),
-      makeTrail('blue', 390, 210, 895, 200, -14, 24, 0.38),
-    ];
+  const endResult = scoreEnd(stones, HOUSE);
+  const summary = applyEndResult(match, endResult);
+  const brushTrail = buildTrailArc(350, SHEET.centerY + 12, HOUSE.x - 42, HOUSE.y - 6, 26, 30, 0.72);
 
-    return {
-      phase: 'end_summary',
-      pausedOverlay: 'end',
-      match,
-      endSummary: summary,
-      currentTeam: 'red',
-      stones,
-      brushTrails,
-      aimAngle: 0,
-      power: 0.44,
-      spin: 1,
-      sweepStrength: 0,
-      sweeperState: { active: false, stone: null, strength: 0, phase: 0 },
-      showScoringNumbers: true,
-      banner: 'End 2 Complete — Red scores 2!',
-      commentary: 'Red takes a 3–0 lead. Blue receives the hammer for End 3.',
-      callout: null,
-      houseScore,
-      showAimPreview: false,
-      particles: [],
-    };
-  }
+  return {
+    phase: 'shot',
+    shotName: 'end',
+    match,
+    stones,
+    activeStoneId: null,
+    activeTeam: 'red',
+    turn: TURNS.IN,
+    power: 0.43,
+    aimAngle: 0,
+    readyStone: null,
+    showAim: false,
+    aimPreview: null,
+    brushTrail,
+    sweepers: { active: false, stone: null, intensity: 0, phase: 0 },
+    particles: [],
+    bannerText: `End ${summary.end} Complete — Red +${summary.points}`,
+    commentary: 'Pinpoint final draw! Red takes 2; hammer passes to Blue for End 3.',
+    overlay: 'end',
+    endSummary: summary,
+    time: 3.1,
+  };
+}
 
+export function getShotScene(name) {
+  if (name === 'cover') return buildCoverScene();
+  if (name === 'play') return buildPlayScene();
+  if (name === 'end') return buildEndScene();
   return null;
 }
-
-export function getShotParam() {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const shot = params.get('shot');
-    if (shot === 'cover' || shot === 'play' || shot === 'end') return shot;
-  } catch {
-    // Non-browser safety
-  }
-  return null;
-}
-
-// Keep SHEET exported usage clean
-export const DEFAULT_SHOT_X = SHEET.houseX;
