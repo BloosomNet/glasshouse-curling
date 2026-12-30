@@ -1,4 +1,4 @@
-// Glasshouse Curling — a make.fun best-curling-game entry (Node 22, standard library only).
+// Glasshouse Curling — original make.fun best-curling-game entry (Node 22, standard library only).
 // The game lives in this directory's game/ folder as plain static ES modules with no build step,
 // no external libraries, and zero network requests. This script copies game/ and screenshots/ to
 // /output and writes /output/dossier.json using the vendored make.fun library.
