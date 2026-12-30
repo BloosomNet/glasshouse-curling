@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Glasshouse Curling</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app">
+    <!-- Top Curling Club Scoreboard -->
+    <header id="scoreboard">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 36 36" width="32" height="32" aria-hidden="true">
+          <path d="M4 28V16a14 14 0 0 1 28 0v12" fill="none" stroke="#d8b56b" stroke-width="2.4"/>
+          <path d="M18 2v26M8 10h20M4 20h28" fill="none" stroke="rgba(216,181,107,0.45)" stroke-width="1.2"/>
+          <circle cx="18" cy="24" r="6" fill="#c93338" stroke="#f5f9fc" stroke-width="1.8"/>
+          <circle cx="18" cy="24" r="2.2" fill="#f5f9fc"/>
+        </svg>
+        <div class="brand-text">
+          <div class="brand-title">GLASSHOUSE</div>
+          <div class="brand-sub">CURLING CLUB</div>
+        </div>
+        <div class="end-badge" id="end-badge">
+          <span class="end-label">END</span>
+          <span class="end-value" id="end-number">1 / 4</span>
+        </div>
+      </div>
+
+      <table class="score-grid" aria-label="Match scoreboard">
+        <thead>
+          <tr>
+            <th class="col-team">TEAM</th>
+            <th class="col-hammer" title="Hammer (last stone advantage)">HAM</th>
+            <th>1</th>
+            <th>2</th>
+            <th>3</th>
+            <th>4</th>
+            <th class="col-total">TOT</th>
+            <th class="col-stones">STONES LEFT</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr id="row-red" class="team-row team-red">
+            <td class="col-team">
+              <span class="swatch swatch-red"></span>
+              <span class="team-name" id="name-red">RED</span>
+              <span class="turn-dot" id="turn-red" title="Current thrower"></span>
+            </td>
+            <td class="col-hammer">
+              <span class="hammer-slot" id="hammer-red" title="Red holds the Hammer (last stone)">
+                <svg class="hammer-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                  <path d="M4 19l8-8" stroke="#f5d27a" stroke-width="3" stroke-linecap="round"/>
+                  <rect x="10.5" y="3.5" width="9.5" height="6" rx="1.6" transform="rotate(45 15 6.5)" fill="#f5d27a" stroke="#5b3d0b" stroke-width="1"/>
+                </svg>
+                <span class="hammer-text">H</span>
+              </span>
+            </td>
+            <td class="score-cell" id="r-e1">-</td>
+            <td class="score-cell" id="r-e2">-</td>
+            <td class="score-cell" id="r-e3">-</td>
+            <td class="score-cell" id="r-e4">-</td>
+            <td class="col-total" id="r-tot">0</td>
+            <td class="col-stones"><div class="pip-row" id="pips-red"></div></td>
+          </tr>
+          <tr id="row-blue" class="team-row team-blue">
+            <td class="col-team">
+              <span class="swatch swatch-blue"></span>
+              <span class="team-name" id="name-blue">BLUE (AI)</span>
+              <span class="turn-dot" id="turn-blue" title="Current thrower"></span>
+            </td>
+            <td class="col-hammer">
+              <span class="hammer-slot" id="hammer-blue" title="Blue holds the Hammer (last stone)">
+                <svg class="hammer-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                  <path d="M4 19l8-8" stroke="#f5d27a" stroke-width="3" stroke-linecap="round"/>
+                  <rect x="10.5" y="3.5" width="9.5" height="6" rx="1.6" transform="rotate(45 15 6.5)" fill="#f5d27a" stroke="#5b3d0b" stroke-width="1"/>
+                </svg>
+                <span class="hammer-text">H</span>
+              </span>
+            </td>
+            <td class="score-cell" id="b-e1">-</td>
+            <td class="score-cell" id="b-e2">-</td>
+            <td class="score-cell" id="b-e3">-</td>
+            <td class="score-cell" id="b-e4">-</td>
+            <td class="col-total" id="b-tot">0</td>
+            <td class="col-stones"><div class="pip-row" id="pips-blue"></div></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="status-controls">
+        <div class="banner-wrap">
+          <div id="shot-banner">Red to play — Stone 1 of 8</div>
+          <div id="commentary">Aim with mouse, drag or scroll for weight.</div>
+        </div>
+        <div class="top-buttons">
+          <button id="btn-mode" class="chip-btn" type="button" title="Toggle 1P vs AI or 2P Local">1P</button>
+          <button id="btn-diff" class="chip-btn" type="button" title="AI difficulty">Club</button>
+          <button id="btn-pause" class="chip-btn" type="button" title="Pause (P)">Pause</button>
+          <button id="btn-mute" class="chip-btn" type="button" title="Mute audio (M)">Sound</button>
+          <button id="btn-new" class="chip-btn chip-accent" type="button">New</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Ice Rink Canvas -->
+    <main id="stage">
+      <canvas id="rink-canvas" width="1280" height="556"></canvas>
+
+      <!-- Start Overlay -->
+      <section id="overlay-start" class="overlay hidden" aria-label="Start match">
+        <div class="card card-center">
+          <div class="eyebrow">CONSERVATORY ICE RINK • 4 ENDS</div>
+          <h1>Glasshouse Curling</h1>
+          <ul class="how-list">
+            <li><strong>Aim:</strong> Move mouse or ↑/↓ arrows; <strong>Q / E</strong> sets Out-turn / In-turn curl.</li>
+            <li><strong>Weight:</strong> Drag back, scroll wheel, or ←/→ arrows — match the predicted marker.</li>
+            <li><strong>Throw:</strong> Click ice, press <strong>Space</strong>, or hit <strong>Throw</strong>.</li>
+            <li><strong>Sweep:</strong> Hold <strong>Space</strong>, mouse, or <strong>Sweep</strong> while moving to straighten &amp; carry.</li>
+          </ul>
+          <div class="start-options">
+            <div class="opt-group">
+              <button id="start-1p" class="seg-btn active" type="button">1P vs AI</button>
+              <button id="start-2p" class="seg-btn" type="button">2P Local</button>
+            </div>
+            <div class="opt-group" id="start-diff-group">
+              <button id="start-club" class="seg-btn active" type="button">Club AI</button>
+              <button id="start-pro" class="seg-btn" type="button">Pro AI</button>
+            </div>
+          </div>
+          <button id="btn-play" class="primary-btn" type="button">PLAY MATCH</button>
+        </div>
+      </section>
+
+      <!-- End Summary Overlay (docked left so the winning stones in the house remain visible!) -->
+      <section id="overlay-end" class="overlay overlay-left hidden" aria-label="End summary">
+        <div class="card card-compact">
+          <div class="eyebrow" id="end-ov-label">END 2 COMPLETE</div>
+          <h2 id="end-ov-title">Red scores 2</h2>
+          <p class="ov-sub" id="end-ov-score">Red 3 — Blue 0</p>
+          <div class="hammer-callout" id="end-ov-hammer">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M4 19l8-8" stroke="#f5d27a" stroke-width="3" stroke-linecap="round"/>
+              <rect x="10.5" y="3.5" width="9.5" height="6" rx="1.6" transform="rotate(45 15 6.5)" fill="#f5d27a" stroke="#5b3d0b" stroke-width="1"/>
+            </svg>
+            <span id="end-ov-hammer-text">Blue receives the hammer in End 3</span>
+          </div>
+          <p class="ov-note">Only the closest team's stones inside the house better than the opponent's best count.</p>
+          <button id="btn-next-end" class="primary-btn" type="button">NEXT END</button>
+        </div>
+      </section>
+
+      <!-- Match End Overlay -->
+      <section id="overlay-match" class="overlay hidden" aria-label="Match complete">
+        <div class="card card-center">
+          <div class="eyebrow">FINAL RESULT • 4 ENDS</div>
+          <h2 id="match-ov-title">Red Wins!</h2>
+          <p class="match-final-score" id="match-ov-score">Red 5 — Blue 3</p>
+          <div class="end-recap" id="match-ov-recap"></div>
+          <button id="btn-play-again" class="primary-btn" type="button">PLAY AGAIN</button>
+        </div>
+      </section>
+
+      <!-- Pause Overlay -->
+      <section id="overlay-pause" class="overlay hidden" aria-label="Paused">
+        <div class="card card-center card-small">
+          <h2>Paused</h2>
+          <p class="ov-sub">Press <strong>P</strong> or click Resume to continue.</p>
+          <button id="btn-resume" class="primary-btn" type="button">RESUME</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Delivery & Sweeping Control Bar -->
+    <footer id="control-bar">
+      <div class="ctrl-group turn-group">
+        <span class="ctrl-label">CURL TURN</span>
+        <button id="btn-out" class="turn-btn" type="button" title="Out-turn: curls left/up (Q)">
+          <span class="curl-glyph">↺</span> OUT <kbd>Q</kbd>
+        </button>
+        <button id="btn-in" class="turn-btn active" type="button" title="In-turn: curls right/down (E)">
+          <span class="curl-glyph">↻</span> IN <kbd>E</kbd>
+        </button>
+      </div>
+
+      <div class="ctrl-group power-group">
+        <div class="power-head">
+          <span class="ctrl-label">WEIGHT</span>
+          <span id="weight-label" class="weight-pill">Draw • 39%</span>
+        </div>
+        <div class="power-track-wrap">
+          <input id="power-slider" type="range" min="8" max="100" value="39" aria-label="Shot weight">
+          <div class="power-ticks">
+            <span>Guard</span>
+            <span>Draw</span>
+            <span>Control</span>
+            <span>Takeout</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="ctrl-group action-group">
+        <button id="btn-throw" class="action-btn throw-btn" type="button">THROW <kbd>Space</kbd></button>
+        <button id="btn-sweep" class="action-btn sweep-btn" type="button">
+          SWEEP <span class="sweep-hint">HOLD / MOVE</span>
+        </button>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
