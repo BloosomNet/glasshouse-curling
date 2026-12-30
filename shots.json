@@ -1,5 +1,22 @@
-[
-  { "name": "1-cover.jpg", "query": "?shot=cover" },
-  { "name": "2-play.jpg", "query": "?shot=play" },
-  { "name": "3-end.jpg", "query": "?shot=end" }
-]
+{
+  "shots": [
+    {
+      "name": "cover",
+      "file": "01-cover.png",
+      "query": "?shot=cover",
+      "description": "Mid-End 3 showdown with crowded house, guard, Red & Blue stones, Blue stone sliding with sweepers and frosty brush trail, and live scoreboard."
+    },
+    {
+      "name": "play",
+      "file": "02-play.png",
+      "query": "?shot=play",
+      "description": "Active Red out-turn draw sliding with both sweepers brushing, curved brush trail, predicted aim arc, and glowing weight/sweep UI."
+    },
+    {
+      "name": "end",
+      "file": "03-end.png",
+      "query": "?shot=end",
+      "description": "End 2 summary overlay displaying scored points and hammer handoff over the finished house and fading brush trail."
+    }
+  ]
+}
