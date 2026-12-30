@@ -1,10 +1,54 @@
-// Deterministic curling physics: ice friction, speed-dependent curl,
-// stone-to-stone momentum transfer, side-board cushion bounce, hog/back line rules,
-// and exact forward trajectory prediction. Pure module (runs in Node and browser).
+/**
+ * Glasshouse Curling — Deterministic physics engine.
+ * Handles stone motion, friction deceleration, late-breaking curl, sweeping effects,
+ * elastic-ish stone-stone collisions, soft side-board bounces, and hog/back line rules.
+ * Pure ES module (no DOM/browser globals).
+ */
 
-import { SHEET, HOUSE, STONE, PHYSICS, clamp, powerToSpeed } from './config.js';
+import { HOUSE, PHYSICS, SHEET, STONE_RADIUS } from './config.js';
 
-export function createStone({ id, team, x, y, vx = 0, vy = 0, spin = 1, active = false, angle = 0 }) {
+/**
+ * Convert normalized power [0..1] into initial stone launch speed (px/s).
+ */
+export function powerToSpeed(power) {
+  const clamped = Math.max(0, Math.min(1, Number(power) || 0));
+  return PHYSICS.minSpeed + (PHYSICS.maxSpeed - PHYSICS.minSpeed) * clamped;
+}
+
+/**
+ * Convert launch speed (px/s) back to normalized power [0..1].
+ */
+export function speedToPower(speed) {
+  const ratio = (speed - PHYSICS.minSpeed) / (PHYSICS.maxSpeed - PHYSICS.minSpeed);
+  return Math.max(0, Math.min(1, ratio));
+}
+
+/**
+ * Return stone speed magnitude.
+ */
+export function getStoneSpeed(stone) {
+  return Math.hypot(stone.vx, stone.vy);
+}
+
+/**
+ * Create a stone object ready for delivery or static placement.
+ */
+export function createStone({
+  id,
+  team,
+  x = SHEET.hackX,
+  y = SHEET.centerY,
+  vx = 0,
+  vy = 0,
+  turn = 1,
+  angle = 0,
+  inPlay = true,
+  isDelivered = false,
+  touchedStone = false,
+  crossedHog = false,
+  sweepAmount = 0,
+  seed = 1,
+}) {
   return {
     id,
     team,
@@ -12,294 +56,453 @@ export function createStone({ id, team, x, y, vx = 0, vy = 0, spin = 1, active =
     y,
     vx,
     vy,
-    spin,          // +1 = In-turn (CW, curls +Y/down), -1 = Out-turn (CCW, curls -Y/up)
-    angle,         // visual handle orientation (radians)
-    angularVel: spin * 2.2,
-    active,        // true for the currently delivered stone
-    contacted: false,
-    out: false,
-    outReason: null, // 'backline' | 'hogline' | null
-    alpha: 1,
-    wasSwept: false,
-    releasedX: x,
-    trailAge: 0,
+    radius: STONE_RADIUS,
+    turn: turn >= 0 ? 1 : -1,
+    angle,
+    inPlay,
+    isDelivered,
+    touchedStone,
+    crossedHog,
+    sweepAmount,
+    seed,
+    // Set to a removal reason string when taken out of play ('hog' | 'back' | 'side')
+    removedReason: null,
   };
 }
 
-export function launchStone(id, team, aimAngle, power, spin) {
+/**
+ * Launch a stone from the hack with aimAngle (radians), power [0..1], and turn (+1/-1).
+ */
+export function launchStone(stone, { aimAngle = 0, power = 0.43, turn = 1 }) {
+  const clampedAngle = Math.max(-PHYSICS.maxAimAngle, Math.min(PHYSICS.maxAimAngle, aimAngle));
   const speed = powerToSpeed(power);
-  const a = clamp(aimAngle, -PHYSICS.maxAimAngle, PHYSICS.maxAimAngle);
-  return createStone({
-    id,
-    team,
-    x: SHEET.hackX,
-    y: SHEET.houseY,
-    vx: Math.cos(a) * speed,
-    vy: Math.sin(a) * speed,
-    spin: spin >= 0 ? 1 : -1,
-    active: true,
-    angle: a,
-  });
+  stone.x = SHEET.hackX;
+  stone.y = SHEET.centerY;
+  stone.vx = Math.cos(clampedAngle) * speed;
+  stone.vy = Math.sin(clampedAngle) * speed;
+  stone.turn = turn >= 0 ? 1 : -1;
+  stone.inPlay = true;
+  stone.isDelivered = true;
+  stone.touchedStone = false;
+  stone.crossedHog = false;
+  stone.removedReason = null;
+  stone.sweepAmount = 0;
+  return stone;
 }
 
 /**
- * Advances all stones by dt seconds.
- * @param {Array} stones - mutable stone array
- * @param {number} dt - timestep in seconds
- * @param {object} opts
- * @param {number} opts.sweepStrength - 0..1 active sweeping directly ahead of the delivered stone
- * @param {Array}  opts.events - optional array to receive collision/rule events
- * @param {boolean} opts.checkOut - remove stones that clear the back line
- * @returns {boolean} true if any non-out stone is still moving
+ * Compute curl acceleration (px/s^2) perpendicular to the stone's heading.
+ * Curl increases as the stone decelerates ("late break").
+ * Sweeping straightens the curl path.
  */
-export function stepPhysics(stones, dt, opts = {}) {
-  const sweepStrength = clamp(opts.sweepStrength ?? 0, 0, 1);
-  const events = opts.events ?? null;
-  const checkOut = opts.checkOut ?? true;
+export function computeCurlAccel(speed, turn, sweepIntensity = 0) {
+  if (speed <= PHYSICS.stopSpeed) return 0;
+  const s = Math.max(0, Math.min(1, sweepIntensity));
+  const sweepFactor = 1 - (1 - PHYSICS.sweepCurlMultiplier) * s;
+  const lateBreak = 0.42 + 1.25 / (0.3 + speed / 420);
+  return turn * PHYSICS.curlBaseAccel * lateBreak * sweepFactor;
+}
 
-  // 1. Integrate motion, ice friction, and speed-dependent curl
-  for (const s of stones) {
-    if (s.out) continue;
-    const speed = Math.hypot(s.vx, s.vy);
-    if (speed <= 0.0001) {
-      s.vx = 0;
-      s.vy = 0;
-      continue;
-    }
+/**
+ * Compute effective friction deceleration (px/s^2) including sweeping reduction.
+ */
+export function computeFrictionDecel(sweepIntensity = 0) {
+  const s = Math.max(0, Math.min(1, sweepIntensity));
+  return PHYSICS.frictionDecel * (1 - (1 - PHYSICS.sweepFrictionMultiplier) * s);
+}
 
-    const canSweep = s.active && sweepStrength > 0.02 && s.x >= SHEET.nearHogX - 40 && s.x <= SHEET.backLineX;
-    const effSweep = canSweep ? sweepStrength : 0;
-    if (effSweep > 0.05) s.wasSwept = true;
-
-    const frictionMult = 1 - (1 - PHYSICS.sweepFrictionMult) * effSweep;
-    const curlMult = 1 - (1 - PHYSICS.sweepCurlMult) * effSweep;
-
-    const decel = PHYSICS.baseFriction * frictionMult;
-    const newSpeed = Math.max(0, speed - decel * dt);
-
-    // Direction unit vector & right-hand normal (+Y when moving along +X)
-    const nx = s.vx / speed;
-    const ny = s.vy / speed;
-    const px = -ny;
-    const py = nx;
-
-    // More curl as the stone slows down (characteristic late break of curling ice)
-    const speedFrac = clamp(speed / PHYSICS.curlRefSpeed, 0, 1);
-    const curlFactor = PHYSICS.curlMinFactor + (1 - PHYSICS.curlMinFactor) * (1 - speedFrac);
-    const curlAccel = s.spin * PHYSICS.curlStrength * curlMult * curlFactor;
-
-    let vx = nx * newSpeed + px * curlAccel * dt;
-    let vy = ny * newSpeed + py * curlAccel * dt;
-
-    // Keep speed strictly bounded by frictional deceleration (curl bends, never adds energy)
-    const afterSpeed = Math.hypot(vx, vy);
-    if (afterSpeed > 0.0001) {
-      vx = (vx / afterSpeed) * newSpeed;
-      vy = (vy / afterSpeed) * newSpeed;
-    }
-
-    if (newSpeed < PHYSICS.stopSpeed) {
-      s.vx = 0;
-      s.vy = 0;
-      s.angularVel *= 0.85;
-    } else {
-      s.vx = vx;
-      s.vy = vy;
-      s.angularVel = s.spin * (0.9 + 1.8 * clamp(newSpeed / 400, 0, 1));
-    }
-
-    s.x += s.vx * dt;
-    s.y += s.vy * dt;
-    s.angle += s.angularVel * dt;
-
-    // Side-board soft cushion bounce
-    const minY = SHEET.top + STONE.radius;
-    const maxY = SHEET.bottom - STONE.radius;
-    if (s.y < minY) {
-      s.y = minY;
-      const impact = Math.abs(s.vy);
-      s.vy = impact * PHYSICS.boardRestitution;
-      s.vx *= PHYSICS.boardDrag;
-      if (events && impact > 22) events.push({ type: 'board', x: s.x, y: SHEET.top, speed: impact, stone: s });
-    } else if (s.y > maxY) {
-      s.y = maxY;
-      const impact = Math.abs(s.vy);
-      s.vy = -impact * PHYSICS.boardRestitution;
-      s.vx *= PHYSICS.boardDrag;
-      if (events && impact > 22) events.push({ type: 'board', x: s.x, y: SHEET.bottom, speed: impact, stone: s });
-    }
-
-    // Back-wall stop / out-of-play past back line
-    if (checkOut && s.x - STONE.radius > SHEET.backLineX) {
-      s.out = true;
-      s.outReason = 'backline';
-      s.vx = 0;
-      s.vy = 0;
-      if (events) events.push({ type: 'backline', x: s.x, y: s.y, stone: s });
-    } else if (s.x > SHEET.right - STONE.radius) {
-      s.x = SHEET.right - STONE.radius;
-      s.vx = -Math.abs(s.vx) * 0.2;
-    } else if (s.x < SHEET.left + STONE.radius) {
-      s.x = SHEET.left + STONE.radius;
-      s.vx = Math.abs(s.vx) * 0.2;
-    }
-  }
-
-  // 2. Pairwise elastic-ish stone collisions
-  const minDist = STONE.radius * 2;
+/**
+ * True if any in-play stone is still moving above stop speed.
+ */
+export function areStonesMoving(stones) {
+  const stopSq = PHYSICS.stopSpeed * PHYSICS.stopSpeed;
   for (let i = 0; i < stones.length; i++) {
-    const a = stones[i];
-    if (a.out) continue;
-    for (let j = i + 1; j < stones.length; j++) {
-      const b = stones[j];
-      if (b.out) continue;
-
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const dSq = dx * dx + dy * dy;
-      if (dSq >= minDist * minDist) continue;
-
-      const d = Math.sqrt(dSq) || 0.0001;
-      const nx = dx / d;
-      const ny = dy / d;
-
-      // Separate overlap symmetrically
-      const overlap = (minDist - d) * 0.501;
-      a.x -= nx * overlap;
-      a.y -= ny * overlap;
-      b.x += nx * overlap;
-      b.y += ny * overlap;
-
-      // Relative velocity along contact normal
-      const rvx = b.vx - a.vx;
-      const rvy = b.vy - a.vy;
-      const velAlongNormal = rvx * nx + rvy * ny;
-      if (velAlongNormal > 0) continue;
-
-      const impulse = (-(1 + PHYSICS.restitution) * velAlongNormal) / 2;
-      a.vx -= impulse * nx;
-      a.vy -= impulse * ny;
-      b.vx += impulse * nx;
-      b.vy += impulse * ny;
-
-      // Slight tangential spin/friction transfer
-      const tx = -ny;
-      const ty = nx;
-      const velAlongTangent = rvx * tx + rvy * ty;
-      const tImpulse = -velAlongTangent * PHYSICS.tangentialTransfer * 0.5;
-      a.vx -= tImpulse * tx;
-      a.vy -= tImpulse * ty;
-      b.vx += tImpulse * tx;
-      b.vy += tImpulse * ty;
-
-      // Transfer slight opposite visual spin & mark contact for hog-line rule
-      const impactSpeed = Math.abs(velAlongNormal);
-      a.contacted = true;
-      b.contacted = true;
-      if (a.active && !b.active && impactSpeed > 15) {
-        a.active = false;
-      }
-
-      if (events && impactSpeed > 10) {
-        events.push({
-          type: 'hit',
-          x: (a.x + b.x) * 0.5,
-          y: (a.y + b.y) * 0.5,
-          speed: impactSpeed,
-          a,
-          b,
-        });
-      }
+    const st = stones[i];
+    if (st.inPlay && st.vx * st.vx + st.vy * st.vy > stopSq) {
+      return true;
     }
-  }
-
-  let moving = false;
-  for (const s of stones) {
-    if (s.out) continue;
-    if (Math.hypot(s.vx, s.vy) >= PHYSICS.stopSpeed) moving = true;
-  }
-  return moving;
-}
-
-/**
- * Checks hog-line rule after all stones settle.
- * If the delivered stone did not contact another stone and failed to cross the far hog line,
- * it is marked out with reason 'hogline'.
- */
-export function applyHogLineRule(delivered) {
-  if (!delivered || delivered.out) return false;
-  if (!delivered.contacted && delivered.x - STONE.radius < SHEET.farHogX) {
-    delivered.out = true;
-    delivered.outReason = 'hogline';
-    return true;
   }
   return false;
 }
 
 /**
- * Simulates a clone of the current sheet forward using the exact physics engine
- * to produce the curved aim line, stop marker, and first collision deflection hints.
+ * Advance all stones by a single fixed timestep dt.
+ * Active sweeping applies only to activeStoneId (when provided).
+ * Returns an array of physics events for audio, particles, and commentary.
  */
-export function predictPath(existingStones, aimAngle, power, spin, team = 'red', sweepStrength = 0) {
-  const clones = existingStones
-    .filter((s) => !s.out)
-    .map((s) => ({ ...s, active: false }));
+export function stepPhysics(stones, dt, options = {}) {
+  const {
+    activeStoneId = null,
+    sweepIntensity = 0,
+    enforceRules = true,
+  } = options;
 
-  const sim = launchStone('__pred__', team, aimAngle, power, spin);
-  clones.push(sim);
+  const events = [];
+  const activeSweep = Math.max(0, Math.min(1, sweepIntensity));
 
-  const points = [{ x: sim.x, y: sim.y }];
-  const dt = PHYSICS.dt;
-  const maxSteps = Math.floor(PHYSICS.maxSimTime / dt);
-  let firstHit = null;
-  let stepsAfterHit = 0;
+  // 1. Integrate motion, ice friction, curl, and spin for each in-play stone
+  for (let i = 0; i < stones.length; i++) {
+    const st = stones[i];
+    if (!st.inPlay) continue;
 
-  for (let i = 0; i < maxSteps; i++) {
-    const events = [];
-    const moving = stepPhysics(clones, dt, { sweepStrength, events, checkOut: true });
+    const speed = Math.hypot(st.vx, st.vy);
+    if (speed <= PHYSICS.stopSpeed) {
+      st.vx = 0;
+      st.vy = 0;
+      st.sweepAmount = 0;
+      continue;
+    }
 
-    if (!firstHit) {
-      const hitEv = events.find((e) => e.type === 'hit' && (e.a === sim || e.b === sim));
-      if (hitEv) {
-        const other = hitEv.a === sim ? hitEv.b : hitEv.a;
-        firstHit = {
-          x: sim.x,
-          y: sim.y,
-          targetX: other.x,
-          targetY: other.y,
-          targetId: other.id,
-          targetTeam: other.team,
-          targetDir: { x: other.vx, y: other.vy },
-          simDir: { x: sim.vx, y: sim.vy },
-          speed: hitEv.speed,
-        };
+    const isSwept = activeStoneId !== null && st.id === activeStoneId && activeSweep > 0;
+    const sweep = isSwept ? activeSweep : 0;
+    st.sweepAmount = sweep;
+
+    const friction = computeFrictionDecel(sweep);
+    const newSpeed = Math.max(0, speed - friction * dt);
+    if (newSpeed <= PHYSICS.stopSpeed) {
+      st.vx = 0;
+      st.vy = 0;
+      st.sweepAmount = 0;
+      continue;
+    }
+
+    // Rotate heading perpendicular to velocity to curl without injecting energy
+    const curlAccel = computeCurlAccel(speed, st.turn, sweep);
+    const maxTurnRate = 1.85; // Guard against extreme angular whip at near-zero speed
+    const rawOmega = curlAccel / Math.max(speed, 22);
+    const omega = Math.max(-maxTurnRate, Math.min(maxTurnRate, rawOmega));
+    const heading = Math.atan2(st.vy, st.vx) + omega * dt;
+
+    st.vx = Math.cos(heading) * newSpeed;
+    st.vy = Math.sin(heading) * newSpeed;
+
+    st.x += st.vx * dt;
+    st.y += st.vy * dt;
+
+    // Gentle visual rotation reflecting handle turn and speed
+    const speedFactor = 0.25 + 0.75 * Math.min(1, newSpeed / 520);
+    st.angle += st.turn * PHYSICS.spinVisualBase * speedFactor * dt;
+
+    if (!st.crossedHog && st.x >= SHEET.farHogX) {
+      st.crossedHog = true;
+    }
+  }
+
+  // 2. Stone-to-stone collisions (multiple passes keep dense clusters stable)
+  const minDist = STONE_RADIUS * 2;
+  const minDistSq = minDist * minDist;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < stones.length; i++) {
+      const a = stones[i];
+      if (!a.inPlay) continue;
+      for (let j = i + 1; j < stones.length; j++) {
+        const b = stones[j];
+        if (!b.inPlay) continue;
+
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= minDistSq || distSq === 0) continue;
+
+        const dist = Math.sqrt(distSq);
+        const nx = dx / dist;
+        const ny = dy / dist;
+
+        // Separate overlapping stones symmetrically
+        const overlap = minDist - dist;
+        const sepX = nx * (overlap * 0.5 + 0.01);
+        const sepY = ny * (overlap * 0.5 + 0.01);
+        a.x -= sepX;
+        a.y -= sepY;
+        b.x += sepX;
+        b.y += sepY;
+
+        // Relative velocity along contact normal
+        const rvx = b.vx - a.vx;
+        const rvy = b.vy - a.vy;
+        const velAlongNormal = rvx * nx + rvy * ny;
+
+        if (velAlongNormal < 0) {
+          const jImpulse = -((1 + PHYSICS.stoneRestitution) * velAlongNormal) * 0.5;
+          const ix = jImpulse * nx;
+          const iy = jImpulse * ny;
+
+          a.vx -= ix;
+          a.vy -= iy;
+          b.vx += ix;
+          b.vy += iy;
+
+          // Subtle tangential friction keeps glancing shots crisp and natural
+          const tx = -ny;
+          const ty = nx;
+          const velTangent = rvx * tx + rvy * ty;
+          const tangImpulse = -velTangent * 0.035;
+          a.vx -= tangImpulse * tx;
+          a.vy -= tangImpulse * ty;
+          b.vx += tangImpulse * tx;
+          b.vy += tangImpulse * ty;
+
+          a.touchedStone = true;
+          b.touchedStone = true;
+
+          // Mark both stones as crossed hog if involved in live play in the house
+          if (a.crossedHog || b.crossedHog) {
+            a.crossedHog = true;
+            b.crossedHog = true;
+          }
+
+          if (pass === 0) {
+            const impactSpeed = Math.abs(velAlongNormal);
+            if (impactSpeed > 14) {
+              events.push({
+                type: 'stone_hit',
+                aId: a.id,
+                bId: b.id,
+                aTeam: a.team,
+                bTeam: b.team,
+                x: (a.x + b.x) * 0.5,
+                y: (a.y + b.y) * 0.5,
+                impactSpeed,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Side boards (soft bounce) and back line / out-of-play boundaries
+  for (let i = 0; i < stones.length; i++) {
+    const st = stones[i];
+    if (!st.inPlay) continue;
+
+    if (SHEET.boardBounce) {
+      const topLimit = SHEET.y + STONE_RADIUS;
+      const bottomLimit = SHEET.bottom - STONE_RADIUS;
+
+      if (st.y < topLimit) {
+        const impactSpeed = Math.abs(st.vy);
+        st.y = topLimit;
+        st.vy = Math.abs(st.vy) * PHYSICS.boardRestitution;
+        st.vx *= PHYSICS.boardTangentialDrag;
+        if (impactSpeed > 18) {
+          events.push({
+            type: 'board_hit',
+            stoneId: st.id,
+            team: st.team,
+            x: st.x,
+            y: SHEET.y,
+            impactSpeed,
+          });
+        }
+      } else if (st.y > bottomLimit) {
+        const impactSpeed = Math.abs(st.vy);
+        st.y = bottomLimit;
+        st.vy = -Math.abs(st.vy) * PHYSICS.boardRestitution;
+        st.vx *= PHYSICS.boardTangentialDrag;
+        if (impactSpeed > 18) {
+          events.push({
+            type: 'board_hit',
+            stoneId: st.id,
+            team: st.team,
+            x: st.x,
+            y: SHEET.bottom,
+            impactSpeed,
+          });
+        }
+      }
+    } else if (st.y + STONE_RADIUS < SHEET.y || st.y - STONE_RADIUS > SHEET.bottom) {
+      st.inPlay = false;
+      st.vx = 0;
+      st.vy = 0;
+      st.removedReason = 'side';
+      events.push({
+        type: 'out_side',
+        stoneId: st.id,
+        team: st.team,
+        x: st.x,
+        y: st.y,
+      });
+      continue;
+    }
+
+    // Back line rule: stone completely past far back line is out of play
+    if (enforceRules && st.x - STONE_RADIUS > SHEET.backLineX) {
+      st.inPlay = false;
+      st.vx = 0;
+      st.vy = 0;
+      st.removedReason = 'back';
+      events.push({
+        type: 'out_back',
+        stoneId: st.id,
+        team: st.team,
+        x: st.x,
+        y: st.y,
+      });
+      continue;
+    }
+
+    // Rare left-side rebound out of play past hack back line
+    if (enforceRules && st.x + STONE_RADIUS < SHEET.backLineLeftX) {
+      st.inPlay = false;
+      st.vx = 0;
+      st.vy = 0;
+      st.removedReason = 'back';
+      events.push({
+        type: 'out_back',
+        stoneId: st.id,
+        team: st.team,
+        x: st.x,
+        y: st.y,
+      });
+    }
+  }
+
+  return events;
+}
+
+/**
+ * Apply post-shot hog-line rule once all stones have stopped.
+ * Any stone that stops short of the far hog line without touching another stone is removed.
+ */
+export function enforceHogLine(stones, activeStoneId = null) {
+  const removed = [];
+  for (let i = 0; i < stones.length; i++) {
+    const st = stones[i];
+    if (!st.inPlay) continue;
+    if (activeStoneId !== null && st.id !== activeStoneId) continue;
+    if (st.isDelivered && !st.crossedHog && st.x < SHEET.farHogX) {
+      st.inPlay = false;
+      st.vx = 0;
+      st.vy = 0;
+      st.removedReason = 'hog';
+      removed.push({
+        type: 'hog_violation',
+        stoneId: st.id,
+        team: st.team,
+        x: st.x,
+        y: st.y,
+      });
+    }
+  }
+  return removed;
+}
+
+/**
+ * Clone an array of stones for pure headless simulation (prediction / AI).
+ */
+export function cloneStones(stones) {
+  return stones.map((s) => ({ ...s }));
+}
+
+/**
+ * Simulate a shot completely until all stones stop (or maxTime elapses).
+ * Uses the exact same fixed timestep and collision engine as live gameplay.
+ */
+export function simulateShot(existingStones, shot, options = {}) {
+  const {
+    maxTime = 7.5,
+    sweepFn = null,
+    recordPath = false,
+    pathSampleEvery = 4,
+    enforceRules = true,
+  } = options;
+
+  const dt = PHYSICS.fixedDt;
+  const maxSteps = Math.ceil(maxTime / dt);
+  const simStones = cloneStones(existingStones);
+  const thrown = createStone({
+    id: shot.id ?? -999,
+    team: shot.team ?? 'red',
+    turn: shot.turn ?? 1,
+    isDelivered: true,
+  });
+  launchStone(thrown, shot);
+  simStones.push(thrown);
+
+  const path = recordPath ? [{ x: thrown.x, y: thrown.y, speed: getStoneSpeed(thrown) }] : null;
+  const allEvents = [];
+  let firstCollision = null;
+  let steps = 0;
+
+  while (steps < maxSteps) {
+    const sweep = typeof sweepFn === 'function' ? sweepFn(thrown, steps * dt, simStones) : (shot.sweep ?? 0);
+    const events = stepPhysics(simStones, dt, {
+      activeStoneId: thrown.id,
+      sweepIntensity: sweep,
+      enforceRules,
+    });
+    steps += 1;
+
+    if (events.length > 0) {
+      for (let i = 0; i < events.length; i++) {
+        allEvents.push(events[i]);
+        if (!firstCollision && events[i].type === 'stone_hit') {
+          firstCollision = events[i];
+        }
       }
     }
 
-    if (firstHit) stepsAfterHit++;
-
-    if (!firstHit && i % 4 === 0 && !sim.out) {
-      points.push({ x: sim.x, y: sim.y });
+    if (recordPath && steps % pathSampleEvery === 0) {
+      path.push({ x: thrown.x, y: thrown.y, speed: getStoneSpeed(thrown) });
     }
 
-    if (firstHit && stepsAfterHit > 36) break;
-    if (!moving || (sim.out && !firstHit)) break;
+    if (!areStonesMoving(simStones)) {
+      break;
+    }
   }
 
-  if (!sim.out && !firstHit) {
-    points.push({ x: sim.x, y: sim.y });
+  if (recordPath && thrown.inPlay) {
+    path.push({ x: thrown.x, y: thrown.y, speed: 0 });
   }
 
-  const endInHouse = !sim.out && Math.hypot(sim.x - SHEET.houseX, sim.y - SHEET.houseY) <= HOUSE.r12 + STONE.radius;
+  if (enforceRules) {
+    const hogEvents = enforceHogLine(simStones, thrown.id);
+    for (let i = 0; i < hogEvents.length; i++) {
+      allEvents.push(hogEvents[i]);
+    }
+  }
 
   return {
-    points,
-    stopX: sim.x,
-    stopY: sim.y,
-    out: sim.out,
-    outReason: sim.outReason,
-    hogShort: !sim.out && !firstHit && sim.x - STONE.radius < SHEET.farHogX,
-    endInHouse,
-    firstHit,
+    stones: simStones,
+    thrown,
+    path,
+    events: allEvents,
+    firstCollision,
+    duration: steps * dt,
+    stoppedInHouse:
+      thrown.inPlay &&
+      Math.hypot(thrown.x - HOUSE.x, thrown.y - HOUSE.y) <= HOUSE.outerRadius + STONE_RADIUS,
+  };
+}
+
+/**
+ * Fast trajectory preview for aiming HUD.
+ * Runs the real engine against existing stones so predicted stop marker and hit indicator
+ * match actual physics exactly.
+ */
+export function predictShotTrajectory(existingStones, aimAngle, power, turn, sweep = 0) {
+  const sim = simulateShot(
+    existingStones,
+    { aimAngle, power, turn, sweep, id: -1, team: 'red' },
+    { recordPath: true, pathSampleEvery: 3, enforceRules: true }
+  );
+
+  // Also capture where the thrown stone would end up if nothing was in the way
+  let targetHitStone = null;
+  if (sim.firstCollision) {
+    const otherId = sim.firstCollision.aId === -1 ? sim.firstCollision.bId : sim.firstCollision.aId;
+    targetHitStone = existingStones.find((s) => s.id === otherId) || null;
+  }
+
+  return {
+    points: sim.path || [],
+    stopX: sim.thrown.x,
+    stopY: sim.thrown.y,
+    inPlay: sim.thrown.inPlay,
+    removedReason: sim.thrown.removedReason,
+    firstCollision: sim.firstCollision,
+    hitTarget: targetHitStone,
+    duration: sim.duration,
   };
 }
